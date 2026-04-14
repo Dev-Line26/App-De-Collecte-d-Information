@@ -1,0 +1,432 @@
+import { useState, useEffect, useRef } from “react”;
+
+// ─── PALETTE & CONSTANTS ───────────────────────────────────────────
+const FIELDS = [
+{ key: “region”, label: “Région”, type: “select”, options: [“Centre”,“Littoral”,“Ouest”,“Nord”,“Adamaoua”,“Est”,“Sud”,“Nord-Ouest”,“Sud-Ouest”,“Extrême-Nord”] },
+{ key: “culture”, label: “Culture principale”, type: “select”, options: [“Maïs”,“Manioc”,“Cacao”,“Café”,“Banane plantain”,“Igname”,“Arachide”,“Riz”,“Sorgho”,“Autre”] },
+{ key: “superficie”, label: “Superficie (ha)”, type: “number” },
+{ key: “rendement”, label: “Rendement (kg/ha)”, type: “number” },
+{ key: “engrais”, label: “Utilisation d’engrais”, type: “select”, options: [“Aucun”,“Organique”,“Chimique”,“Les deux”] },
+{ key: “irrigation”, label: “Irrigation”, type: “select”, options: [“Non”,“Partielle”,“Totale”] },
+{ key: “age_agriculteur”, label: “Âge de l’agriculteur”, type: “number” },
+{ key: “revenu_mensuel”, label: “Revenu mensuel estimé (FCFA)”, type: “number” },
+];
+
+const SAMPLE_DATA = [
+{region:“Centre”,culture:“Maïs”,superficie:2.5,rendement:1800,engrais:“Chimique”,irrigation:“Non”,age_agriculteur:42,revenu_mensuel:85000},
+{region:“Ouest”,culture:“Cacao”,superficie:5,rendement:600,engrais:“Organique”,irrigation:“Non”,age_agriculteur:55,revenu_mensuel:120000},
+{region:“Littoral”,culture:“Banane plantain”,superficie:3,rendement:12000,engrais:“Organique”,irrigation:“Partielle”,age_agriculteur:38,revenu_mensuel:95000},
+{region:“Nord”,culture:“Sorgho”,superficie:4,rendement:900,engrais:“Aucun”,irrigation:“Non”,age_agriculteur:50,revenu_mensuel:45000},
+{region:“Adamaoua”,culture:“Maïs”,superficie:6,rendement:2100,engrais:“Chimique”,irrigation:“Totale”,age_agriculteur:35,revenu_mensuel:110000},
+{region:“Sud”,culture:“Manioc”,superficie:2,rendement:8000,engrais:“Organique”,irrigation:“Non”,age_agriculteur:47,revenu_mensuel:72000},
+{region:“Est”,culture:“Cacao”,superficie:8,rendement:550,engrais:“Les deux”,irrigation:“Non”,age_agriculteur:60,revenu_mensuel:140000},
+{region:“Centre”,culture:“Arachide”,superficie:1.5,rendement:700,engrais:“Aucun”,irrigation:“Non”,age_agriculteur:29,revenu_mensuel:38000},
+{region:“Nord-Ouest”,culture:“Café”,superficie:3.5,rendement:400,engrais:“Organique”,irrigation:“Non”,age_agriculteur:53,revenu_mensuel:88000},
+{region:“Extrême-Nord”,culture:“Riz”,superficie:7,rendement:2400,engrais:“Chimique”,irrigation:“Totale”,age_agriculteur:44,revenu_mensuel:130000},
+{region:“Ouest”,culture:“Maïs”,superficie:3,rendement:1950,engrais:“Les deux”,irrigation:“Partielle”,age_agriculteur:36,revenu_mensuel:92000},
+{region:“Littoral”,culture:“Manioc”,superficie:2.5,rendement:9000,engrais:“Aucun”,irrigation:“Non”,age_agriculteur:31,revenu_mensuel:55000},
+];
+
+// ─── STATS UTILS ───────────────────────────────────────────────────
+const mean = arr => arr.length ? arr.reduce((a,b)=>a+b,0)/arr.length : 0;
+const median = arr => {
+if (!arr.length) return 0;
+const s = […arr].sort((a,b)=>a-b);
+const m = Math.floor(s.length/2);
+return s.length%2 ? s[m] : (s[m-1]+s[m])/2;
+};
+const stddev = arr => {
+if (arr.length < 2) return 0;
+const m = mean(arr);
+return Math.sqrt(arr.reduce((s,v)=>s+(v-m)**2,0)/(arr.length-1));
+};
+const minVal = arr => arr.length ? Math.min(…arr) : 0;
+const maxVal = arr => arr.length ? Math.max(…arr) : 0;
+const mode = arr => {
+if (!arr.length) return “-”;
+const freq = {};
+arr.forEach(v => freq[v]=(freq[v]||0)+1);
+return Object.entries(freq).sort((a,b)=>b[1]-a[1])[0][0];
+};
+const freq = arr => {
+const f = {};
+arr.forEach(v => f[v]=(f[v]||0)+1);
+return Object.entries(f).sort((a,b)=>b[1]-a[1]);
+};
+
+// ─── MINI BAR CHART ────────────────────────────────────────────────
+function MiniBar({ data, color=”#4ade80” }) {
+if (!data.length) return null;
+const max = Math.max(…data.map(d=>d[1]));
+return (
+<div style={{display:“flex”,gap:6,alignItems:“flex-end”,height:90,padding:“8px 0”}}>
+{data.slice(0,8).map(([label,val],i)=>(
+<div key={i} style={{flex:1,display:“flex”,flexDirection:“column”,alignItems:“center”,gap:3}}>
+<div style={{width:“100%”,background:color,opacity:0.85,borderRadius:“3px 3px 0 0”,height:`${(val/max)*70}px`,transition:“height 0.6s ease”,minHeight:4}}/>
+<span style={{fontSize:9,color:”#94a3b8”,textAlign:“center”,lineHeight:1.1,maxWidth:40,overflow:“hidden”,textOverflow:“ellipsis”,whiteSpace:“nowrap”}}>{label}</span>
+</div>
+))}
+</div>
+);
+}
+
+// ─── SPARKLINE ─────────────────────────────────────────────────────
+function Sparkline({ values, color=”#4ade80” }) {
+if (!values.length) return null;
+const W=120, H=40;
+const mn=Math.min(…values), mx=Math.max(…values);
+const range=mx-mn||1;
+const pts = values.map((v,i)=>`${(i/(values.length-1||1))*W},${H-((v-mn)/range)*H}`).join(” “);
+return (
+<svg width={W} height={H} style={{display:“block”}}>
+<polyline fill="none" stroke={color} strokeWidth="2" points={pts}/>
+</svg>
+);
+}
+
+// ─── MAIN APP ──────────────────────────────────────────────────────
+export default function AgriDataApp() {
+const [tab, setTab] = useState(“collect”);
+const [records, setRecords] = useState(SAMPLE_DATA);
+const [form, setForm] = useState({});
+const [errors, setErrors] = useState({});
+const [submitted, setSubmitted] = useState(false);
+const [selectedVar, setSelectedVar] = useState(“rendement”);
+const [filterRegion, setFilterRegion] = useState(“Toutes”);
+const [toast, setToast] = useState(null);
+
+const numericFields = FIELDS.filter(f=>f.type===“number”).map(f=>f.key);
+const catFields = FIELDS.filter(f=>f.type===“select”).map(f=>f.key);
+
+const filtered = filterRegion===“Toutes” ? records : records.filter(r=>r.region===filterRegion);
+
+const showToast = (msg, type=“success”) => {
+setToast({msg,type});
+setTimeout(()=>setToast(null), 3000);
+};
+
+const validate = () => {
+const e = {};
+FIELDS.forEach(f => {
+if (!form[f.key] && form[f.key]!==0) e[f.key]=“Champ requis”;
+if (f.type===“number” && form[f.key] && isNaN(Number(form[f.key]))) e[f.key]=“Nombre invalide”;
+});
+return e;
+};
+
+const handleSubmit = () => {
+const e = validate();
+if (Object.keys(e).length) { setErrors(e); return; }
+const rec = {};
+FIELDS.forEach(f => rec[f.key] = f.type===“number” ? Number(form[f.key]) : form[f.key]);
+setRecords(prev=>[…prev,rec]);
+setForm({});
+setErrors({});
+setSubmitted(true);
+showToast(“✅ Données enregistrées avec succès !”);
+setTimeout(()=>setSubmitted(false),3000);
+};
+
+const handleExport = () => {
+const header = FIELDS.map(f=>f.label).join(”,”);
+const rows = records.map(r=>FIELDS.map(f=>r[f.key]).join(”,”));
+const csv = [header,…rows].join(”\n”);
+const blob = new Blob([csv],{type:“text/csv”});
+const url = URL.createObjectURL(blob);
+const a = document.createElement(“a”); a.href=url; a.download=“agri_data.csv”; a.click();
+showToast(“📥 Export CSV téléchargé !”);
+};
+
+// ── Stats for selected variable ──
+const numVals = filtered.map(r=>r[selectedVar]).filter(v=>typeof v===“number” && !isNaN(v));
+const catVals = filtered.map(r=>r[selectedVar]).filter(v=>typeof v===“string”);
+const isNum = numericFields.includes(selectedVar);
+
+const stats = isNum ? {
+n: numVals.length,
+mean: mean(numVals).toFixed(2),
+median: median(numVals).toFixed(2),
+stddev: stddev(numVals).toFixed(2),
+min: minVal(numVals),
+max: maxVal(numVals),
+cv: numVals.length ? ((stddev(numVals)/mean(numVals))*100).toFixed(1)+”%” : “-”,
+} : {
+n: catVals.length,
+mode: mode(catVals),
+freq: freq(catVals),
+};
+
+const regions = [“Toutes”,…new Set(records.map(r=>r.region))];
+
+// ── Correlation (rendement vs superficie) ──
+const corr = () => {
+const xs = filtered.map(r=>r.superficie);
+const ys = filtered.map(r=>r.rendement);
+const mx=mean(xs), my=mean(ys);
+const num=xs.reduce((s,x,i)=>s+(x-mx)*(ys[i]-my),0);
+const den=Math.sqrt(xs.reduce((s,x)=>s+(x-mx)**2,0)*ys.reduce((s,y)=>s+(y-my)**2,0));
+return den ? (num/den).toFixed(3) : “N/A”;
+};
+
+return (
+<div style={{
+minHeight:“100vh”,
+background:“linear-gradient(135deg,#0a1628 0%,#0d2137 50%,#0a1f1a 100%)”,
+fontFamily:”‘Segoe UI’,system-ui,sans-serif”,
+color:”#e2e8f0”,
+position:“relative”,
+overflow:“hidden”,
+}}>
+{/* Background decoration */}
+<div style={{position:“fixed”,top:-100,right:-100,width:400,height:400,borderRadius:“50%”,background:“radial-gradient(circle,rgba(34,197,94,0.08),transparent 70%)”,pointerEvents:“none”}}/>
+<div style={{position:“fixed”,bottom:-100,left:-100,width:300,height:300,borderRadius:“50%”,background:“radial-gradient(circle,rgba(59,130,246,0.06),transparent 70%)”,pointerEvents:“none”}}/>
+
+```
+  {/* Toast */}
+  {toast && (
+    <div style={{
+      position:"fixed",top:20,right:20,zIndex:1000,
+      background: toast.type==="success" ? "rgba(34,197,94,0.95)" : "rgba(239,68,68,0.95)",
+      color:"#fff",padding:"12px 20px",borderRadius:10,fontWeight:600,
+      boxShadow:"0 8px 30px rgba(0,0,0,0.3)",fontSize:14,
+      animation:"slideIn 0.3s ease",
+    }}>{toast.msg}</div>
+  )}
+
+  <style>{`
+    @keyframes slideIn{from{transform:translateX(60px);opacity:0}to{transform:translateX(0);opacity:1}}
+    @keyframes fadeUp{from{transform:translateY(20px);opacity:0}to{transform:translateY(0);opacity:1}}
+    .tab-btn{transition:all 0.25s ease;}
+    .tab-btn:hover{background:rgba(255,255,255,0.08)!important;}
+    .field-input{background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);color:#e2e8f0;padding:10px 14px;border-radius:8px;width:100%;box-sizing:border-box;font-size:14px;transition:border-color 0.2s;}
+    .field-input:focus{outline:none;border-color:rgba(74,222,128,0.6);background:rgba(74,222,128,0.05);}
+    .field-input option{background:#1e293b;}
+    .stat-card{background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:16px;animation:fadeUp 0.4s ease;}
+    .stat-card:hover{background:rgba(255,255,255,0.07);border-color:rgba(74,222,128,0.2);}
+    .submit-btn{background:linear-gradient(135deg,#22c55e,#16a34a);color:#fff;border:none;padding:12px 28px;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;width:100%;transition:transform 0.2s,box-shadow 0.2s;}
+    .submit-btn:hover{transform:translateY(-1px);box-shadow:0 8px 25px rgba(34,197,94,0.4);}
+    .row-hover:hover{background:rgba(74,222,128,0.05)!important;}
+    ::-webkit-scrollbar{width:4px;height:4px;} ::-webkit-scrollbar-track{background:transparent;} ::-webkit-scrollbar-thumb{background:rgba(74,222,128,0.3);border-radius:2px;}
+  `}</style>
+
+  <div style={{maxWidth:900,margin:"0 auto",padding:"24px 16px"}}>
+
+    {/* Header */}
+    <div style={{textAlign:"center",marginBottom:28,animation:"fadeUp 0.5s ease"}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:12,marginBottom:8}}>
+        <span style={{fontSize:32}}>🌾</span>
+        <h1 style={{margin:0,fontSize:26,fontWeight:800,background:"linear-gradient(135deg,#4ade80,#86efac)",WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}}>
+          AgriData Collecte
+        </h1>
+      </div>
+      <p style={{margin:0,color:"#64748b",fontSize:13}}>
+        Plateforme de collecte & analyse descriptive — INF232 EC2 | Université de Yaoundé I
+      </p>
+      <div style={{marginTop:8,display:"flex",gap:8,justifyContent:"center",flexWrap:"wrap"}}>
+        {[`${records.length} entrées`,`${new Set(records.map(r=>r.region)).size} régions`,`${new Set(records.map(r=>r.culture)).size} cultures`].map((b,i)=>(
+          <span key={i} style={{background:"rgba(74,222,128,0.1)",border:"1px solid rgba(74,222,128,0.2)",color:"#4ade80",padding:"3px 10px",borderRadius:20,fontSize:12,fontWeight:600}}>{b}</span>
+        ))}
+      </div>
+    </div>
+
+    {/* Tabs */}
+    <div style={{display:"flex",gap:4,background:"rgba(255,255,255,0.04)",borderRadius:12,padding:4,marginBottom:24,border:"1px solid rgba(255,255,255,0.08)"}}>
+      {[["collect","📝 Collecte"],["analysis","📊 Analyse"],["data","📋 Données"]].map(([key,label])=>(
+        <button key={key} className="tab-btn" onClick={()=>setTab(key)} style={{
+          flex:1,padding:"9px 12px",borderRadius:9,border:"none",cursor:"pointer",fontSize:13,fontWeight:600,
+          background: tab===key ? "linear-gradient(135deg,rgba(34,197,94,0.3),rgba(22,163,74,0.2))" : "transparent",
+          color: tab===key ? "#4ade80" : "#64748b",
+          boxShadow: tab===key ? "0 0 0 1px rgba(74,222,128,0.3)" : "none",
+        }}>{label}</button>
+      ))}
+    </div>
+
+    {/* ── COLLECTE TAB ── */}
+    {tab==="collect" && (
+      <div style={{animation:"fadeUp 0.4s ease"}}>
+        <div style={{background:"rgba(255,255,255,0.03)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:14,padding:24}}>
+          <h2 style={{margin:"0 0 20px",fontSize:17,fontWeight:700,color:"#94a3b8",display:"flex",alignItems:"center",gap:8}}>
+            <span style={{width:6,height:20,background:"#4ade80",borderRadius:3,display:"inline-block"}}/>
+            Fiche d'enquête agricole
+          </h2>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))",gap:16}}>
+            {FIELDS.map(f=>(
+              <div key={f.key}>
+                <label style={{display:"block",marginBottom:6,fontSize:13,fontWeight:600,color:"#94a3b8"}}>{f.label}</label>
+                {f.type==="select" ? (
+                  <select className="field-input" value={form[f.key]||""} onChange={e=>setForm(p=>({...p,[f.key]:e.target.value}))}>
+                    <option value="">-- Choisir --</option>
+                    {f.options.map(o=><option key={o} value={o}>{o}</option>)}
+                  </select>
+                ) : (
+                  <input className="field-input" type="number" min="0" placeholder="0" value={form[f.key]||""} onChange={e=>setForm(p=>({...p,[f.key]:e.target.value}))}/>
+                )}
+                {errors[f.key] && <p style={{margin:"4px 0 0",color:"#f87171",fontSize:11}}>{errors[f.key]}</p>}
+              </div>
+            ))}
+          </div>
+          <div style={{marginTop:24,display:"flex",gap:12}}>
+            <button className="submit-btn" onClick={handleSubmit}>
+              {submitted ? "✅ Enregistré !" : "💾 Soumettre les données"}
+            </button>
+            <button onClick={()=>{setForm({});setErrors({});}} style={{
+              background:"transparent",border:"1px solid rgba(255,255,255,0.12)",color:"#94a3b8",
+              padding:"12px 20px",borderRadius:10,cursor:"pointer",fontSize:14,fontWeight:600,whiteSpace:"nowrap"
+            }}>🗑 Réinitialiser</button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* ── ANALYSE TAB ── */}
+    {tab==="analysis" && (
+      <div style={{animation:"fadeUp 0.4s ease",display:"flex",flexDirection:"column",gap:16}}>
+        {/* Controls */}
+        <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center"}}>
+          <div style={{flex:1,minWidth:160}}>
+            <label style={{display:"block",marginBottom:5,fontSize:12,fontWeight:600,color:"#64748b"}}>Variable analysée</label>
+            <select className="field-input" value={selectedVar} onChange={e=>setSelectedVar(e.target.value)}>
+              {FIELDS.map(f=><option key={f.key} value={f.key}>{f.label}</option>)}
+            </select>
+          </div>
+          <div style={{flex:1,minWidth:160}}>
+            <label style={{display:"block",marginBottom:5,fontSize:12,fontWeight:600,color:"#64748b"}}>Filtre région</label>
+            <select className="field-input" value={filterRegion} onChange={e=>setFilterRegion(e.target.value)}>
+              {regions.map(r=><option key={r} value={r}>{r}</option>)}
+            </select>
+          </div>
+          <div style={{flex:"0 0 auto",paddingTop:18}}>
+            <button onClick={handleExport} style={{
+              background:"rgba(59,130,246,0.15)",border:"1px solid rgba(59,130,246,0.3)",color:"#60a5fa",
+              padding:"10px 16px",borderRadius:9,cursor:"pointer",fontSize:13,fontWeight:700
+            }}>📥 Export CSV</button>
+          </div>
+        </div>
+
+        {/* Stats cards */}
+        {isNum ? (
+          <div>
+            <h3 style={{margin:"0 0 12px",fontSize:14,color:"#64748b",fontWeight:700}}>STATISTIQUES DESCRIPTIVES — {FIELDS.find(f=>f.key===selectedVar)?.label?.toUpperCase()}</h3>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(130px,1fr))",gap:10}}>
+              {[
+                {label:"Effectif n",val:stats.n,icon:"#"},
+                {label:"Moyenne",val:Number(stats.mean).toLocaleString(),icon:"μ"},
+                {label:"Médiane",val:Number(stats.median).toLocaleString(),icon:"m"},
+                {label:"Écart-type",val:Number(stats.stddev).toLocaleString(),icon:"σ"},
+                {label:"Minimum",val:Number(stats.min).toLocaleString(),icon:"↓"},
+                {label:"Maximum",val:Number(stats.max).toLocaleString(),icon:"↑"},
+                {label:"Coef. variation",val:stats.cv,icon:"%"},
+              ].map((s,i)=>(
+                <div key={i} className="stat-card" style={{cursor:"default"}}>
+                  <div style={{fontSize:20,marginBottom:4,color:"#4ade80",fontWeight:800}}>{s.icon}</div>
+                  <div style={{fontSize:18,fontWeight:800,color:"#f1f5f9"}}>{s.val}</div>
+                  <div style={{fontSize:11,color:"#64748b",marginTop:2}}>{s.label}</div>
+                </div>
+              ))}
+            </div>
+            {/* Sparkline */}
+            <div style={{marginTop:16,background:"rgba(255,255,255,0.03)",borderRadius:12,padding:16,border:"1px solid rgba(255,255,255,0.07)"}}>
+              <p style={{margin:"0 0 8px",fontSize:12,color:"#64748b",fontWeight:600}}>TENDANCE DES VALEURS ({numVals.length} obs.)</p>
+              <Sparkline values={numVals} color="#4ade80"/>
+              <p style={{margin:"8px 0 0",fontSize:11,color:"#475569"}}>Min: {stats.min} → Max: {stats.max}</p>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <h3 style={{margin:"0 0 12px",fontSize:14,color:"#64748b",fontWeight:700}}>DISTRIBUTION — {FIELDS.find(f=>f.key===selectedVar)?.label?.toUpperCase()}</h3>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+              <div className="stat-card">
+                <div style={{fontSize:11,color:"#64748b",marginBottom:4}}>Effectif</div>
+                <div style={{fontSize:22,fontWeight:800,color:"#f1f5f9"}}>{stats.n}</div>
+              </div>
+              <div className="stat-card">
+                <div style={{fontSize:11,color:"#64748b",marginBottom:4}}>Mode</div>
+                <div style={{fontSize:18,fontWeight:800,color:"#4ade80"}}>{stats.mode}</div>
+              </div>
+            </div>
+            <div style={{background:"rgba(255,255,255,0.03)",borderRadius:12,padding:16,border:"1px solid rgba(255,255,255,0.07)"}}>
+              <p style={{margin:"0 0 8px",fontSize:12,color:"#64748b",fontWeight:600}}>FRÉQUENCES</p>
+              <MiniBar data={stats.freq||[]} color="#4ade80"/>
+              <div style={{display:"flex",flexDirection:"column",gap:6,marginTop:8}}>
+                {(stats.freq||[]).map(([v,c],i)=>(
+                  <div key={i} style={{display:"flex",alignItems:"center",gap:10}}>
+                    <div style={{flex:1,fontSize:12,color:"#94a3b8"}}>{v}</div>
+                    <div style={{flex:2,height:8,background:"rgba(255,255,255,0.06)",borderRadius:4,overflow:"hidden"}}>
+                      <div style={{height:"100%",width:`${(c/stats.n)*100}%`,background:"linear-gradient(90deg,#4ade80,#22c55e)",borderRadius:4,transition:"width 0.6s ease"}}/>
+                    </div>
+                    <div style={{fontSize:12,color:"#4ade80",fontWeight:700,minWidth:20}}>{c}</div>
+                    <div style={{fontSize:11,color:"#475569",minWidth:35}}>{((c/stats.n)*100).toFixed(0)}%</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Corrélation */}
+        <div style={{background:"rgba(255,255,255,0.03)",borderRadius:12,padding:16,border:"1px solid rgba(255,255,255,0.07)"}}>
+          <p style={{margin:"0 0 6px",fontSize:12,color:"#64748b",fontWeight:700}}>CORRÉLATION — Superficie × Rendement</p>
+          <div style={{display:"flex",alignItems:"center",gap:16}}>
+            <div style={{fontSize:28,fontWeight:900,color: Math.abs(corr())>0.5?"#4ade80":"#f59e0b"}}>{corr()}</div>
+            <div style={{fontSize:12,color:"#64748b"}}>
+              {Math.abs(corr())>0.7 ? "Forte corrélation" : Math.abs(corr())>0.4 ? "Corrélation modérée" : "Faible corrélation"}
+              {" "}({filtered.length} observations)
+            </div>
+          </div>
+        </div>
+
+        {/* Répartition cultures */}
+        <div style={{background:"rgba(255,255,255,0.03)",borderRadius:12,padding:16,border:"1px solid rgba(255,255,255,0.07)"}}>
+          <p style={{margin:"0 0 8px",fontSize:12,color:"#64748b",fontWeight:700}}>RÉPARTITION PAR CULTURE ({filterRegion})</p>
+          <MiniBar data={freq(filtered.map(r=>r.culture))} color="#60a5fa"/>
+        </div>
+      </div>
+    )}
+
+    {/* ── DONNÉES TAB ── */}
+    {tab==="data" && (
+      <div style={{animation:"fadeUp 0.4s ease"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12,flexWrap:"wrap",gap:8}}>
+          <h2 style={{margin:0,fontSize:16,fontWeight:700,color:"#94a3b8"}}>Base de données ({records.length} entrées)</h2>
+          <button onClick={handleExport} style={{
+            background:"rgba(59,130,246,0.15)",border:"1px solid rgba(59,130,246,0.3)",color:"#60a5fa",
+            padding:"8px 14px",borderRadius:8,cursor:"pointer",fontSize:13,fontWeight:700
+          }}>📥 Exporter CSV</button>
+        </div>
+        <div style={{overflowX:"auto",borderRadius:12,border:"1px solid rgba(255,255,255,0.08)"}}>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+            <thead>
+              <tr style={{background:"rgba(74,222,128,0.08)"}}>
+                <th style={{padding:"10px 12px",color:"#4ade80",fontWeight:700,textAlign:"left",borderBottom:"1px solid rgba(255,255,255,0.08)"}}>#</th>
+                {FIELDS.map(f=>(
+                  <th key={f.key} style={{padding:"10px 12px",color:"#4ade80",fontWeight:700,textAlign:"left",borderBottom:"1px solid rgba(255,255,255,0.08)",whiteSpace:"nowrap"}}>{f.label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {records.map((r,i)=>(
+                <tr key={i} className="row-hover" style={{borderBottom:"1px solid rgba(255,255,255,0.04)"}}>
+                  <td style={{padding:"8px 12px",color:"#475569",fontWeight:600}}>{i+1}</td>
+                  {FIELDS.map(f=>(
+                    <td key={f.key} style={{padding:"8px 12px",color:"#cbd5e1",whiteSpace:"nowrap"}}>
+                      {typeof r[f.key]==="number" ? r[f.key].toLocaleString() : r[f.key]}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )}
+
+    {/* Footer */}
+    <div style={{textAlign:"center",marginTop:28,color:"#334155",fontSize:11}}>
+      AgriData Collecte v1.0 · INF232 EC2 · Université de Yaoundé I · 2025–2026
+    </div>
+  </div>
+</div>
+```
+
+);
+}
